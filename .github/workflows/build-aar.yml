@@ -68,7 +68,7 @@ jobs:
           const fs = require('node:fs');
           const bundle = fs.readFileSync('dist/embedded/tilawa-embedded.js', 'utf8');
           const gate = require('./dist/models-v6.json').gate.classes;
-          const want = { short_vowel: ['confirmThreshold', 0.9], shadda: ['wHoldAbsence', 0], ghunna: ['wHoldAbsence', 0], madd_natural: ['wHoldAbsence', 0] };
+          const want = { short_vowel: ['confirmThreshold', 0.9], qalqalah: ['confirmThreshold', 0.85], long_vowel: ['confirmThreshold', 0.95], shadda: ['wHoldAbsence', 0], ghunna: ['wHoldAbsence', 0], madd_natural: ['wHoldAbsence', 0] };
           for (const [cls, [field, value]] of Object.entries(want)) {
             const got = gate[cls][field];
             console.log('5 gate', cls, field, '=', got, '(want ' + value + ')');
@@ -78,6 +78,11 @@ jobs:
           if (!/confirmThreshold: 0\.9/.test(block)) { console.error('FAIL 5: the built bundle does not carry short_vowel 0.9'); process.exit(1); }
           const madd = bundle.slice(bundle.lastIndexOf('madd_natural: {'), bundle.lastIndexOf('madd_natural: {') + 500);
           if (!/wHoldAbsence: 0/.test(madd)) { console.error('FAIL 5: the built bundle does not carry madd_natural wHoldAbsence 0'); process.exit(1); }
+          for (const [cls, value] of [['qalqalah', '0.85'], ['long_vowel', '0.95']]) {
+            const blk = bundle.slice(bundle.lastIndexOf(cls + ': {'), bundle.lastIndexOf(cls + ': {') + 500);
+            if (!new RegExp('confirmThreshold: ' + value.replace('.', '\\.')).test(blk)) { console.error('FAIL 5: the built bundle does not carry ' + cls + ' ' + value); process.exit(1); }
+            console.log('5 gate in bundle', cls, value);
+          }
           console.log('five engine changes proven in the built bundle');
           "
 

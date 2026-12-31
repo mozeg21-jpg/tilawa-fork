@@ -9504,7 +9504,7 @@ var Tilawa = (() => {
           wSignalQuality: 0.13764,
           wVerifierEditRatio: -0.1436,
           wDeclaredBonus: 0,
-          confirmThreshold: 0.84604,
+          confirmThreshold: 0.95,
           uncertainThreshold: 0.46532,
           minSignalQuality: 0.3
         },
@@ -9564,7 +9564,7 @@ var Tilawa = (() => {
           wSignalQuality: 1.5,
           wVerifierEditRatio: 1.2,
           wDeclaredBonus: 0.25,
-          confirmThreshold: 0.78,
+          confirmThreshold: 0.85,
           uncertainThreshold: 0.429,
           minSignalQuality: 0.3
         }
