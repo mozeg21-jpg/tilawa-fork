@@ -111,7 +111,8 @@ describe("sessions", () => {
     expect(mapV6FindingToErrorClass({ errorClass: "makharij", expectedToken: "ح", observedToken: "خ" })).toBe("consonant_kha_ha");
     expect(mapV6FindingToErrorClass({ errorClass: "makharij", expectedToken: "ذ", observedToken: "ز" })).toBe("consonant_dhal_zay");
     expect(mapV6FindingToErrorClass({ errorClass: "makharij", expectedToken: "ر", observedToken: "ل" })).toBe("consonant_other");
-    expect(mapV6FindingToErrorClass({ errorClass: "makharij" })).toBe("consonant_other");
+    // A makharij finding with a phoneme missing on one side is a deletion, not a substitution.
+    expect(mapV6FindingToErrorClass({ errorClass: "makharij" })).toBe(null);
     expect(mapV6FindingToErrorClass({ errorClass: "long_vowel", expectedToken: "ā", observedToken: "a" })).toBe("vowel_length");
     expect(mapV6FindingToErrorClass({ errorClass: "long_vowel", expectedToken: "ā", observedToken: "ī" })).toBe("long_vowel");
     for (const c of ["short_vowel", "tafkheem", "ghunna", "qalqalah"] as const) {
@@ -152,7 +153,11 @@ describe("sessions", () => {
       declaredMode: true,
     };
     const all = await verifyV6PronunciationTimeline({ ...common, allowedClasses: null });
-    expect(all.events.map((e) => e.errorClass)).toEqual(["consonant_sad_sin", "madd_natural", "missing_shadda"]);
+    // One word carries one hold event: the madd and the shadda below describe the same prosodic site,
+    // so the stronger one is kept and the other is merged away. The clean decode also gives the hold
+    // classes no phoneme-level trace (editRatio 0), which is what keeps a short duration from being a
+    // mistake on its own.
+    expect(all.events.map((e) => e.errorClass)).toEqual(["consonant_sad_sin", "madd_natural"]);
     for (const ev of all.events) expect(declared.has(ev.errorClass)).toBe(true);
 
     const onlyMadd = await verifyV6PronunciationTimeline({ ...common, allowedClasses: new Set(["madd_natural"]) });

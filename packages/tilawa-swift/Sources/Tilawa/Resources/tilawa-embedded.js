@@ -8328,6 +8328,12 @@ var Tilawa = (() => {
               declaredMode: span.declaredMode
             };
             let gate = evaluateV6Gate(pClass, features, gateCfg);
+            if (pClass === "makharij" && gate.state === "confirmed" && best.expCh && best.hypCh && confusionClass(best.expCh, best.hypCh) === null) {
+              const hypChars = (span.streamPhraseHyp ?? []).map((id) => idToChar[id] ?? "").join("");
+              if (!hypChars.includes(best.hypCh)) {
+                gate = { state: "uncertain", probability: gate.probability, logit: gate.logit, reason: "below_confirm_threshold" };
+              }
+            }
             if (pClass === "makharij" && gate.state !== "confirmed" && signalQuality >= gateCfg.classes.makharij.minSignalQuality && best.siteLlr >= WAW_FA_LLR && isWawFaSwap(index, span.wi, best.expCh, best.hypCh, best.altWordStr)) {
               gate = { state: "confirmed", probability: 1 / (1 + Math.exp(-best.siteLlr)), logit: best.siteLlr, reason: "confirmed" };
             }
@@ -8396,6 +8402,7 @@ var Tilawa = (() => {
           const nasalEffective = nasalSlice.slice(from, isWaqf ? Math.max(0, nasalSlice.length - 1) : void 0);
           const hasGem = gemInterior.includes("1");
           const hasNasal = nasalEffective.includes("1");
+          const holdCorroborated = editRatio > 0;
           let maxMaddClass = 0;
           for (let k = 0; k < maddSlice.length; k++) {
             const d = maddSlice.charCodeAt(k) - 48;
@@ -8417,7 +8424,7 @@ var Tilawa = (() => {
             sumNasal += n;
             sumMadd += m;
           }
-          if (hasGem) {
+          if (hasGem && holdCorroborated) {
             const holdDurationRatio = Math.min(2, sumGem / 7);
             const features = {
               verifierLlr: 0,
@@ -8432,7 +8439,7 @@ var Tilawa = (() => {
             };
             pushIfEmit(findings, includePass, span.kind, span.wi, "shadda", features, gateCfg, observedTokens);
           }
-          if (hasNasal) {
+          if (hasNasal && holdCorroborated) {
             const holdDurationRatio = Math.min(2, sumNasal / 10);
             const features = {
               verifierLlr: 0,
@@ -8474,7 +8481,9 @@ var Tilawa = (() => {
               verifierEditRatio: editRatio,
               declaredMode: span.declaredMode
             };
-            pushIfEmit(findings, includePass, span.kind, span.wi, "madd_natural", features, gateCfg, observedTokens);
+            if (holdCorroborated) {
+              pushIfEmit(findings, includePass, span.kind, span.wi, "madd_natural", features, gateCfg, observedTokens);
+            }
           }
         }
         return findings;
@@ -9450,7 +9459,7 @@ var Tilawa = (() => {
           wSignalQuality: 0,
           wVerifierEditRatio: 0,
           wDeclaredBonus: 5e-5,
-          confirmThreshold: 0.32835,
+          confirmThreshold: 0.9,
           uncertainThreshold: 0.25,
           minSignalQuality: 0.3
         },
@@ -9474,7 +9483,7 @@ var Tilawa = (() => {
           wVerifierLlr: 0.42891,
           wStreamLlr: 0.04468,
           wHoldDurationDeficit: 1.31879,
-          wHoldAbsence: 1.66513,
+          wHoldAbsence: 0,
           wVadRecitation: 0.16895,
           wVadNonSpeech: -64e-5,
           wSignalQuality: 572e-5,
@@ -9504,7 +9513,7 @@ var Tilawa = (() => {
           wVerifierLlr: 0.15,
           wStreamLlr: 0.05,
           wHoldDurationDeficit: 2.6,
-          wHoldAbsence: 3.2,
+          wHoldAbsence: 0,
           wVadRecitation: 0.3,
           wVadNonSpeech: -2.5,
           wSignalQuality: 1.4,
@@ -9519,7 +9528,7 @@ var Tilawa = (() => {
           wVerifierLlr: 0.15,
           wStreamLlr: 0.05,
           wHoldDurationDeficit: 2.6,
-          wHoldAbsence: 3.2,
+          wHoldAbsence: 0,
           wVadRecitation: 0.3,
           wVadNonSpeech: -2.5,
           wSignalQuality: 1.4,
@@ -11162,12 +11171,19 @@ var Tilawa = (() => {
       });
       return { findings: outFindings, events: outEvents };
     }
+    const seenSite = /* @__PURE__ */ new Map();
+    const HOLD_FAMILY = /* @__PURE__ */ new Set(["shadda", "ghunna", "madd_natural"]);
     for (const f of findings) {
       if (f.errorClass === "wrong_word") continue;
       outFindings.push(f);
       if (f.gate.state === "confirmed" || f.gate.state === "uncertain") {
         const errorClass = mapV6FindingToErrorClass(f);
+        if (!errorClass) continue;
         if (allowedClasses && !allowedClasses.has(errorClass)) continue;
+        const siteKey = HOLD_FAMILY.has(f.errorClass) ? `hold@${w.surah}:${w.ayah}:${w.word}` : `${f.expectedToken ?? ""}|${f.observedToken ?? ""}`;
+        const prevProb = seenSite.get(siteKey);
+        if (prevProb !== void 0 && prevProb >= f.gate.probability) continue;
+        seenSite.set(siteKey, f.gate.probability);
         outEvents.push({
           type: "checker",
           v: EVENT_SCHEMA_VERSION,
@@ -11189,7 +11205,8 @@ var Tilawa = (() => {
     if (cls === "shadda") return "missing_shadda";
     if (cls === "madd_natural") return "madd_natural";
     if (cls === "makharij") {
-      const mapped = f.expectedToken && f.observedToken ? confusionClass(f.expectedToken, f.observedToken) : null;
+      if (!f.expectedToken || !f.observedToken) return null;
+      const mapped = confusionClass(f.expectedToken, f.observedToken);
       return mapped && mapped.startsWith("consonant_") ? mapped : "consonant_other";
     }
     if (cls === "long_vowel") {
