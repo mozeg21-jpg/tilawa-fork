@@ -1380,12 +1380,23 @@ async function verifyV6PronunciationNode(opts: {
     });
     return { findings: outFindings, events: outEvents };
   }
+  // One prosodic site can trip several hold classes at once (shadda + ghunna + madd on the same
+  // token), which showed up as three separate findings on one word. Keep the strongest per site.
+  const seenSite = new Map<string, number>();
+  const HOLD_FAMILY = new Set(["shadda", "ghunna", "madd_natural"]);
   for (const f of findings) {
     if (f.errorClass === "wrong_word") continue;
     outFindings.push(f);
     if (f.gate.state === "confirmed" || f.gate.state === "uncertain") {
       const errorClass = mapV6FindingToErrorClass(f);
+      if (!errorClass) continue;
       if (allowedClasses && !allowedClasses.has(errorClass)) continue;
+      const siteKey = HOLD_FAMILY.has(f.errorClass)
+        ? `hold@${w.surah}:${w.ayah}:${w.word}`
+        : `${f.expectedToken ?? ""}|${f.observedToken ?? ""}`;
+      const prevProb = seenSite.get(siteKey);
+      if (prevProb !== undefined && prevProb >= f.gate.probability) continue;
+      seenSite.set(siteKey, f.gate.probability);
       outEvents.push({
         type: "checker",
         v: EVENT_SCHEMA_VERSION,
@@ -1471,12 +1482,15 @@ export async function verifyV6PronunciationTimeline(opts: {
 
 export function mapV6FindingToErrorClass(
   f: Pick<V6VerificationFinding, "errorClass" | "expectedToken" | "observedToken">,
-): ErrorClass {
+): ErrorClass | null {
   const cls = f.errorClass;
   if (cls === "shadda") return "missing_shadda";
   if (cls === "madd_natural") return "madd_natural";
   if (cls === "makharij") {
-    const mapped = f.expectedToken && f.observedToken ? confusionClass(f.expectedToken, f.observedToken) : null;
+    // A missing phoneme on one side is a DELETION (a word-edge trim or a waqf stop), not a makharij
+    // substitution. Reporting it as consonant_other fires at confidence 1.00 on famous reciters.
+    if (!f.expectedToken || !f.observedToken) return null;
+    const mapped = confusionClass(f.expectedToken, f.observedToken);
     return mapped && mapped.startsWith("consonant_") ? mapped : "consonant_other";
   }
   if (cls === "long_vowel") {

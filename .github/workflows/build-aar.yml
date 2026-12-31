@@ -1,0 +1,128 @@
+name: Build tilawa-android AAR
+
+# Builds dev.tilawa:tilawa-android from this fork, with the patched engine bundle
+# (packages/tilawa-core/dist/embedded/tilawa-embedded.js) compiled into the AAR's assets.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [release-3.1.0-patched]
+    paths:
+      - '.github/workflows/build-aar.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  aar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Build the engine bundle
+        working-directory: packages/tilawa-core
+        run: |
+          set -eux
+          node --version
+          npm ci --no-audit --no-fund
+          npm run build
+          ls -l dist/embedded/tilawa-embedded.js
+          sha256sum dist/embedded/tilawa-embedded.js
+
+      - name: Prove the five engine changes in the built bundle
+        working-directory: packages/tilawa-core
+        run: |
+          set -eux
+          node --input-type=module -e "
+          const m = await import('./dist/runtime/v6-session.js');
+          const del = m.mapV6FindingToErrorClass({ errorClass: 'makharij' });
+          const sub = m.mapV6FindingToErrorClass({ errorClass: 'makharij', expectedToken: 'ص', observedToken: 'س' });
+          const shd = m.mapV6FindingToErrorClass({ errorClass: 'shadda' });
+          console.log('1 deletion ->', del);
+          console.log('1 substitution ->', sub);
+          console.log('1 shadda ->', shd);
+          if (del !== null) { console.error('FAIL 1: a deletion is still classified'); process.exit(1); }
+          if (sub !== 'consonant_sad_sin') { console.error('FAIL 1: substitution mapping broke'); process.exit(1); }
+          if (shd !== 'missing_shadda') { console.error('FAIL 1: shadda mapping broke'); process.exit(1); }
+          "
+          B=dist/embedded/tilawa-embedded.js
+          for m in HOLD_FAMILY seenSite holdCorroborated streamPhraseHyp; do
+            grep -q "$m" "$B" || { echo "FAIL: $m missing from the built bundle"; exit 1; }
+            echo "in bundle: $m"
+          done
+          grep -q 'if (!f.expectedToken || !f.observedToken) return null;' "$B" || { echo 'FAIL 1: deletion guard missing'; exit 1; }
+          grep -q 'if (hasGem && holdCorroborated)' "$B" || { echo 'FAIL 3: shadda hold guard missing'; exit 1; }
+          grep -q 'if (hasNasal && holdCorroborated)' "$B" || { echo 'FAIL 3: ghunna hold guard missing'; exit 1; }
+          grep -q 'if (holdCorroborated) {' "$B" || { echo 'FAIL 3: madd hold guard missing'; exit 1; }
+          grep -q 'hypChars.includes' "$B" || { echo 'FAIL 4: second-witness guard missing'; exit 1; }
+          node -e "
+          const fs = require('node:fs');
+          const bundle = fs.readFileSync('dist/embedded/tilawa-embedded.js', 'utf8');
+          const gate = require('./dist/models-v6.json').gate.classes;
+          const want = { short_vowel: ['confirmThreshold', 0.9], shadda: ['wHoldAbsence', 0], ghunna: ['wHoldAbsence', 0], madd_natural: ['wHoldAbsence', 0] };
+          for (const [cls, [field, value]] of Object.entries(want)) {
+            const got = gate[cls][field];
+            console.log('5 gate', cls, field, '=', got, '(want ' + value + ')');
+            if (got !== value) { console.error('FAIL 5: gate value wrong for', cls); process.exit(1); }
+          }
+          const block = bundle.slice(bundle.lastIndexOf('short_vowel: {'), bundle.lastIndexOf('short_vowel: {') + 500);
+          if (!/confirmThreshold: 0\.9/.test(block)) { console.error('FAIL 5: the built bundle does not carry short_vowel 0.9'); process.exit(1); }
+          const madd = bundle.slice(bundle.lastIndexOf('madd_natural: {'), bundle.lastIndexOf('madd_natural: {') + 500);
+          if (!/wHoldAbsence: 0/.test(madd)) { console.error('FAIL 5: the built bundle does not carry madd_natural wHoldAbsence 0'); process.exit(1); }
+          console.log('five engine changes proven in the built bundle');
+          "
+
+      - name: Android SDK packages
+        run: |
+          set -eux
+          SDKM=$(command -v sdkmanager || echo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager")
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-36" "build-tools;36.0.0" "cmake;3.22.1" "ndk;28.2.13676358" > /dev/null
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Assemble the release AAR
+        working-directory: packages/tilawa-android
+        run: |
+          set -eux
+          # Distinct fork version (e.g. 3.1.0-hifz.<sha>) so Maven Central can never
+          # satisfy the app with the unmodified engine: the suffix names this exact bundle.
+          BUNDLE=../tilawa-core/dist/embedded/tilawa-embedded.js
+          SUFFIX="-hifz.$(sha256sum "$BUNDLE" | cut -c1-12)"
+          echo "TILAWA_VERSION_SUFFIX=$SUFFIX" >> "$GITHUB_ENV"
+          ./gradlew :tilawa-android:assembleRelease -Pandroid.ndkVersion=28.2.13676358 -PtilawaVersionSuffix="$SUFFIX" --no-daemon --stacktrace
+          ./gradlew -q :tilawa-android:properties -PtilawaVersionSuffix="$SUFFIX" --no-daemon | grep -E '^version:' || true
+
+      - name: Report the version and prove the AAR carries the patched bundle
+        working-directory: packages/tilawa-android
+        run: |
+          set -eux
+          AAR=$(find . -path ./example -prune -o -name '*-release.aar' -print | head -1)
+          echo "AAR path: $AAR"
+          ls -l "$AAR"
+          echo "AAR_PATH=$PWD/${AAR#./}" >> "$GITHUB_ENV"
+          echo "engine package version: $(sed -n 's/.*\"version\": \"\([^\"]*\)\".*/\1/p' ../tilawa-core/package.json | head -1)"
+          echo "AAR version: $(sed -n 's/.*\"version\": \"\([^\"]*\)\".*/\1/p' ../tilawa-core/package.json | head -1)${TILAWA_VERSION_SUFFIX}"
+          echo "SDK_VERSION: $(sed -n 's/.*SDK_VERSION = \"\([^\"]*\)\".*/\1/p' ../tilawa-core/src/version.ts)"
+          mkdir -p /tmp/aar
+          unzip -o -q "$AAR" -d /tmp/aar
+          find /tmp/aar -name '*.js' | head
+          sha256sum /tmp/aar/assets/tilawa/tilawa-embedded.js
+          sha256sum ../tilawa-core/dist/embedded/tilawa-embedded.js
+          cmp /tmp/aar/assets/tilawa/tilawa-embedded.js ../tilawa-core/dist/embedded/tilawa-embedded.js
+          echo "AAR carries the built bundle byte for byte"
+          sha256sum "$AAR"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tilawa-release-aar
+          path: packages/tilawa-android/**/build/outputs/aar/*.aar
+          if-no-files-found: error

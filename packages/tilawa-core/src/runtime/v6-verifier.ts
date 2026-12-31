@@ -1455,6 +1455,17 @@ export function createV6Verifier(manifest: V6VerifierManifest, backend: Inferenc
             declaredMode: span.declaredMode,
           };
           let gate = evaluateV6Gate(pClass, features, gateCfg);
+          // A consonant swap outside the classical makharij table needs a second witness: the streaming
+          // decoder must have heard that same consonant too. One verifier opinion is not enough.
+          if (
+            pClass === "makharij" && gate.state === "confirmed" && best.expCh && best.hypCh &&
+            confusionClass(best.expCh, best.hypCh) === null
+          ) {
+            const hypChars = (span.streamPhraseHyp ?? []).map((id) => idToChar[id] ?? "").join("");
+            if (!hypChars.includes(best.hypCh)) {
+              gate = { state: "uncertain", probability: gate.probability, logit: gate.logit, reason: "below_confirm_threshold" };
+            }
+          }
           if (
             pClass === "makharij" && gate.state !== "confirmed" && signalQuality >= gateCfg.classes.makharij.minSignalQuality &&
             best.siteLlr >= WAW_FA_LLR && isWawFaSwap(index, span.wi, best.expCh, best.hypCh, best.altWordStr)
@@ -1544,6 +1555,10 @@ export function createV6Verifier(manifest: V6VerifierManifest, backend: Inferenc
         const nasalEffective = nasalSlice.slice(from, isWaqf ? Math.max(0, nasalSlice.length - 1) : undefined);
         const hasGem = gemInterior.includes("1");
         const hasNasal = nasalEffective.includes("1");
+        // A hold verdict needs a phoneme-level trace too: a genuinely missing shadda is heard as a single
+        // consonant and a missing madd as a short vowel, so the decoded sequence changes. When the word
+        // decoded exactly and only the hold length is short, it is a duration tail, not a mistake.
+        const holdCorroborated = editRatio > 0;
         let maxMaddClass = 0;
         for (let k = 0; k < maddSlice.length; k++) {
           const d = maddSlice.charCodeAt(k) - 48;
@@ -1568,7 +1583,7 @@ export function createV6Verifier(manifest: V6VerifierManifest, backend: Inferenc
           sumMadd += m;
         }
 
-        if (hasGem) {
+        if (hasGem && holdCorroborated) {
           const holdDurationRatio = Math.min(2.0, sumGem / 7.0);
           const features: V6GateFeatures = {
             verifierLlr: 0,
@@ -1583,7 +1598,7 @@ export function createV6Verifier(manifest: V6VerifierManifest, backend: Inferenc
           };
           pushIfEmit(findings, includePass, span.kind, span.wi, "shadda", features, gateCfg, observedTokens);
         }
-        if (hasNasal) {
+        if (hasNasal && holdCorroborated) {
           const holdDurationRatio = Math.min(2.0, sumNasal / 10.0);
           const features: V6GateFeatures = {
             verifierLlr: 0,
@@ -1628,7 +1643,9 @@ export function createV6Verifier(manifest: V6VerifierManifest, backend: Inferenc
             verifierEditRatio: editRatio,
             declaredMode: span.declaredMode,
           };
-          pushIfEmit(findings, includePass, span.kind, span.wi, "madd_natural", features, gateCfg, observedTokens);
+          if (holdCorroborated) {
+            pushIfEmit(findings, includePass, span.kind, span.wi, "madd_natural", features, gateCfg, observedTokens);
+          }
         }
       }
 
